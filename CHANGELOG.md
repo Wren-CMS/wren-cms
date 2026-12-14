@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.12.1 — 14 December 2026
+
+- Fix: moving a site to a new domain (for example from a development
+  subdomain to the real domain) no longer sends visitors back to the old
+  address. 1.12.0 redirected every other address to the Site address, so a
+  moved site bounced visitors to where it used to be, usually giving a 404.
+  Wren now only redirects other forms of the site's own domain (www. or not,
+  http or https); on a different domain the site is served normally
+- When the site is being used on a different domain from its Site address,
+  every admin page now says so, with a button to use the new address. The
+  Site address is what search engines are given, so it's worth fixing
+- Anyone who moved a site on 1.12.0: browsers remember permanent redirects,
+  so visitors who were sent to the old address may need to clear their
+  browser cache, or wait for it to expire, before the new address works for
+  them
+
+
 ## 1.12.0 "Brunneicapillus" — 12 November 2026
 
 - New: Site address (Settings). Wren uses it for every address search engines

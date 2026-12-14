@@ -1,7 +1,7 @@
 <?php
 /*
  *  Wren CMS — a whole website in one small file.
- *  Version 1.12.0 "Brunneicapillus"
+ *  Version 1.12.1
  *
  *  Requirements: PHP 8.1+ with PDO SQLite (standard on almost every host).
  *  Install: upload this file. Visit it in a browser. That's it.
@@ -15,7 +15,7 @@
 
 declare(strict_types=1);
 
-const WREN_VERSION = '1.12.0';
+const WREN_VERSION = '1.12.1';
 const WREN_REPO = 'Wren-CMS/wren-cms';
 
 /* Public keys of shops that sell licensed Wren themes. A licence is only
@@ -327,16 +327,35 @@ function abs_url(string $route = ''): string
    Never for the admin, so a mistyped address can always be fixed; never for
    POSTs; and not when someone is working on a copy of the site on a test
    address (localhost, .test, …) that isn't the site's own. */
+/* "https://www.Example.com:8443" -> "example.com": the domain an origin is
+   on, ignoring www. and any port. */
+function origin_domain(string $origin): string
+{
+    return preg_replace('/^www\./', '', strtolower((string)parse_url($origin, PHP_URL_HOST)));
+}
+
+/* True when this request is on a different domain from the Site address
+   altogether (not just www. or http/https of the same one): usually a site
+   that has been moved, e.g. from a development subdomain to the real domain. */
+function site_url_moved(): bool
+{
+    $want = site_url();
+    return $want !== '' && origin_domain(request_origin()) !== origin_domain($want);
+}
+
+/* Public requests on another form of the site's own domain (www. or not,
+   http or https) are sent to the Site address with a 301, so search engines
+   see one site, not two. A request on a different domain altogether is NOT
+   redirected: that's a moved site, and sending visitors back to the old
+   address (which may no longer exist) only produces errors. The admin then
+   offers to switch the Site address with one click. Never for the admin,
+   and never for POSTs. */
 function enforce_site_url(string $q): void
 {
     $want = site_url();
     $have = request_origin();
-    if ($want === '' || $want === $have || str_starts_with($q, 'admin')
+    if ($want === '' || $want === $have || str_starts_with($q, 'admin') || site_url_moved()
         || !in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) {
-        return;
-    }
-    $bare = fn(string $origin) => preg_replace('/^www\./', '', preg_replace('/:\d+$/', '', (string)parse_url($origin, PHP_URL_HOST)));
-    if (domain_is_local($bare($have)) && $bare($have) !== $bare($want)) {
         return;
     }
     header('Location: ' . $want . ($_SERVER['REQUEST_URI'] ?? '/'), true, 301);
@@ -2036,6 +2055,9 @@ function admin_shell(string $title, string $body, bool $nav = true): never
         $flashHtml = '<p class="err">Your theme isn\'t licensed for this website: ' . e($ls['why'])
             . ' <a href="' . e(url('admin/settings')) . '#licence">Sort it out in Settings</a>.</p>' . $flashHtml;
     }
+    if ($nav && site_url_moved() && !str_contains($body, 'name="form" value="use_this_address"')) {
+        $flashHtml = site_url_moved_notice() . $flashHtml;
+    }
     if ($nav && ($up = update_available())) {
         $flashHtml = '<p class="update">Wren ' . e($up['version']) . ' is available &mdash; you have '
             . WREN_VERSION . '. <a href="' . e($up['url']) . '" target="_blank" rel="noopener">Download it from GitHub</a>,
@@ -2802,8 +2824,23 @@ function site_url_warning(): string
     if ($want === '' || $want === $have) {
         return '';
     }
+    if (site_url_moved()) {
+        return site_url_moved_notice();
+    }
     return '<p class="err">You\'re using the admin at <strong>' . e($have) . '</strong>, but the Site address is <strong>'
         . e($want) . '</strong>. Visitors on this address are sent there. If that\'s wrong, correct the Site address and save.</p>';
+}
+
+/* Shown on every admin page when the site is being used on a different
+   domain from its Site address, with a button that fixes it. */
+function site_url_moved_notice(): string
+{
+    $have = normalise_site_url(request_origin()) ?? request_origin();
+    return '<form method="post" action="' . e(url('admin/settings')) . '" class="err">'
+        . csrf_field() . '<input type="hidden" name="form" value="use_this_address">'
+        . 'This site\'s Site address is <strong>' . e(site_url()) . '</strong>, but you\'re using it at <strong>'
+        . e($have) . '</strong>. Search engines are still being given the old address. If the site has moved here, '
+        . '<button class="approve" style="margin:0.4rem 0 0">Use ' . e($have) . ' as the Site address</button></form>';
 }
 
 function view_admin_settings(): never
@@ -2860,6 +2897,15 @@ function view_admin_settings(): never
                 flash('The licence wasn\'t saved. ' . $err);
             }
             redirect(url('admin/settings') . '#licence');
+        }
+        if (($_POST['form'] ?? '') === 'use_this_address') {
+            $new = normalise_site_url(request_origin());
+            if ($new !== null) {
+                set_setting('site_url', $new);
+                set_setting('site_url_set', '1');
+                flash('Site address changed to ' . $new . '. Search engines will now be given this address.');
+            }
+            redirect(url('admin/settings'));
         }
         if (($_POST['form'] ?? '') === 'updatecheck') {
             $info = update_info(true);
