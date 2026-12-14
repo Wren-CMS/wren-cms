@@ -7,7 +7,7 @@ from scratch for the modern web. One PHP file, one SQLite database it creates
 itself, no framework, no Composer, no build step. Upload it, open it in a
 browser, and start writing.
 
-Version 1.14.0 "Fasciatus" — stable · MIT licence
+Version 1.15.0 "Leucophrys" — stable · MIT licence
 
 **Website:** <https://wrencms.com> · **Documentation:** <https://github.com/Wren-CMS/wren-cms/wiki>
 
@@ -78,6 +78,8 @@ and you can switch the checks off there too.
   *Search title* and *Share image*; articles carry their date and author for
   search engines and social networks. Pages such as Thanks or Privacy can be
   left out of the menu with *Show in menu*.
+- **Older and newer:** each article ends with links to the articles either
+  side of it by date, showing their titles.
 - **Article lists:** each article's *Date* can be changed in the editor,
   *Pin to top* keeps an article first, and an optional *Summary for lists*
   (Markdown, so it can include a picture) replaces the automatic excerpt.

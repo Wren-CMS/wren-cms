@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.15.0 "Leucophrys" — 14 December 2026
+
+- New: each article now ends with links to the next older and next newer
+  article, showing their titles, so readers can move through your articles
+  in date order. Articles hidden from search engines, drafts and scheduled
+  articles are never linked this way
+- The links come with a simple layout that any theme can restyle: they're
+  in `<nav class="post-nav">`, with `a.prev` and `a.next`. The built-in
+  theme styles them to match
+
+
 ## 1.14.0 "Fasciatus" — 14 December 2026
 
 - New: a toolbar above the Body and Summary boxes, with buttons for bold,

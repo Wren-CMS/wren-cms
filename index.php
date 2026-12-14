@@ -1,7 +1,7 @@
 <?php
 /*
  *  Wren CMS — a whole website in one small file.
- *  Version 1.14.0 "Fasciatus"
+ *  Version 1.15.0 "Leucophrys"
  *
  *  Requirements: PHP 8.1+ with PDO SQLite (standard on almost every host).
  *  Install: upload this file. Visit it in a browser. That's it.
@@ -15,7 +15,7 @@
 
 declare(strict_types=1);
 
-const WREN_VERSION = '1.14.0';
+const WREN_VERSION = '1.15.0';
 const WREN_REPO = 'Wren-CMS/wren-cms';
 
 /* Public keys of shops that sell licensed Wren themes. A licence is only
@@ -1677,6 +1677,13 @@ function render(string $pageTitle, string $content, string $activeSlug = '', arr
                . '</script>' . "\n";
     }
     $head .= '<meta name="twitter:card" content="' . ($img !== '' ? 'summary_large_image' : 'summary') . '">';
+    if (str_contains($content, 'class="post-nav"')) {
+        $head .= "\n" . '<style>:where(.post-nav){display:flex;justify-content:space-between;gap:1.5em;'
+               . 'margin:2em 0 0;padding-top:1em;border-top:1px solid rgba(0,0,0,.1)}'
+               . ':where(.post-nav a){display:block;max-width:48%;text-decoration:none}'
+               . ':where(.post-nav .next){margin-left:auto;text-align:right}'
+               . ':where(.post-nav small){display:block;opacity:.7;font-size:.8em;letter-spacing:.05em;text-transform:uppercase}</style>';
+    }
     if (str_contains($vars_menu = menu_html($activeSlug), 'menu-drop')) {
         $head .= "\n" . '<style>.menu-sub{position:relative;display:inline-flex;align-items:center}'
                . '.menu-drop{display:none;position:absolute;left:0;top:100%;min-width:11em;'
@@ -1810,6 +1817,10 @@ a.more:hover { text-decoration: underline; }
   font-family: system-ui, -apple-system, sans-serif; font-size: 0.85rem;
 }
 .pagination a { color: var(--moss-d); text-decoration: none; }
+.post-nav { font-family: system-ui, -apple-system, sans-serif; font-size: 0.9rem; border-top-color: var(--line); }
+.post-nav a { color: var(--ink); }
+.post-nav a:hover { color: var(--moss-d); }
+.post-nav small { color: var(--quiet); opacity: 1; font-size: 0.72rem; }
 footer.site {
   border-top: 1px solid var(--line); padding: 1.4rem 0 3rem;
   font-family: system-ui, -apple-system, sans-serif;
@@ -1987,6 +1998,32 @@ function comments_html(array $post): string
 </section>';
 }
 
+/* Links to the next older and next newer article, by date. Articles hidden
+   from search engines are left out, so they're only reached by their link. */
+function post_nav_html(array $post): string
+{
+    $find = function (string $dir) use ($post): ?array {
+        $older = $dir === 'older';
+        $st = db()->prepare('SELECT slug, title FROM posts WHERE type = "article" AND published = 1 AND noindex = 0
+            AND id != ? AND (created ' . ($older ? '<' : '>') . ' ? OR (created = ? AND id ' . ($older ? '<' : '>') . ' ?))
+            ORDER BY created ' . ($older ? 'DESC' : 'ASC') . ', id ' . ($older ? 'DESC' : 'ASC') . ' LIMIT 1');
+        $st->execute([$post['id'], $post['created'], $post['created'], $post['id']]);
+        return $st->fetch() ?: null;
+    };
+    $older = $find('older');
+    $newer = $find('newer');
+    if (!$older && !$newer) {
+        return '';
+    }
+    $link = fn(array $p, string $cls, string $rel, string $label) =>
+        '<a class="' . $cls . '" rel="' . $rel . '" href="' . e(url($p['slug'])) . '"><small>' . $label . '</small> '
+        . e($p['title']) . '</a>';
+    return '<nav class="post-nav" aria-label="More articles">'
+        . ($older ? $link($older, 'prev', 'prev', '&larr; Older') : '')
+        . ($newer ? $link($newer, 'next', 'next', 'Newer &rarr;') : '')
+        . '</nav>';
+}
+
 function view_post(array $post, bool $asHome = false): never
 {
     $meta = $post['type'] === 'article' ? post_meta_html($post) : '';
@@ -1998,6 +2035,7 @@ function view_post(array $post, bool $asHome = false): never
              . $h1
              . $meta
              . '<div class="post-body">' . $bodyHtml . '</div>'
+             . ($post['type'] === 'article' ? post_nav_html($post) : '')
              . comments_html($post)
              . '</article>';
     // Share image: the Share image field, else the first image in the body
