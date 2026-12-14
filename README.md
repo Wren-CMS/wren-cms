@@ -7,7 +7,7 @@ from scratch for the modern web. One PHP file, one SQLite database it creates
 itself, no framework, no Composer, no build step. Upload it, open it in a
 browser, and start writing.
 
-Version 1.13.0 "Leucosticta" — stable · MIT licence
+Version 1.14.0 "Fasciatus" — stable · MIT licence
 
 **Website:** <https://wrencms.com> · **Documentation:** <https://github.com/Wren-CMS/wren-cms/wiki>
 
@@ -55,7 +55,9 @@ and you can switch the checks off there too.
 - Both are written in markdown: `**bold**`, `*italic*`, `# headings`,
   `[links](https://…)`, `![images](https://…)`, lists, quotes, and fenced
   code blocks. Raw HTML passes through untouched — you're the admin, so
-  Wren trusts you.
+  Wren trusts you. You don't need to remember any of it: the editor has
+  buttons for bold, italic, headings, links, lists, quotes and code, a
+  picker for pictures from Media, and a Preview tab.
 - Untick *Published* to keep something as a draft only you can see. An
   article is dated the moment it's first published, not when the draft was
   started.

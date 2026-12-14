@@ -1,7 +1,7 @@
 <?php
 /*
  *  Wren CMS — a whole website in one small file.
- *  Version 1.13.0 "Leucosticta"
+ *  Version 1.14.0 "Fasciatus"
  *
  *  Requirements: PHP 8.1+ with PDO SQLite (standard on almost every host).
  *  Install: upload this file. Visit it in a browser. That's it.
@@ -15,7 +15,7 @@
 
 declare(strict_types=1);
 
-const WREN_VERSION = '1.13.0';
+const WREN_VERSION = '1.14.0';
 const WREN_REPO = 'Wren-CMS/wren-cms';
 
 /* Public keys of shops that sell licensed Wren themes. A licence is only
@@ -2205,6 +2205,26 @@ input[type=text], input[type=password], input[type=number], input:not([type]), t
   width:100%; margin-top:0.25rem; padding:0.55rem 0.65rem; font:inherit;
   border:1px solid var(--line); border-radius:4px; background:#fff; color:var(--ink); }
 textarea { min-height: 22rem; font-family: ui-monospace, Menlo, monospace; font-size:0.88rem; line-height:1.6; }
+.md-field { margin-top:0.9rem; }
+.md-field > label { margin-top:0; }
+.md-bar { display:flex; flex-wrap:wrap; gap:0.25rem; align-items:center; margin-top:0.35rem;
+          padding:0.3rem; background:var(--straw); border:1px solid var(--line); border-bottom:0; border-radius:4px 4px 0 0; }
+.md-bar[hidden] { display:none; }
+.md-bar button { margin:0; background:#fff; color:var(--ink); border:1px solid var(--line); font-weight:400;
+                 font-size:0.8rem; padding:0.25rem 0.55rem; border-radius:3px; min-width:2rem; }
+.md-bar button:hover { background:var(--paper); border-color:var(--moss); }
+.md-bar button:disabled { opacity:0.4; cursor:default; }
+.md-bar button.on { background:var(--moss); color:#fff; border-color:var(--moss); }
+.md-bar .grow { flex:1; }
+.md-bar + textarea { margin-top:0; border-radius:0 0 4px 4px; }
+.md-preview { display:block; width:100%; border:1px solid var(--line); border-radius:0 0 4px 4px; background:#fff; }
+.md-preview[hidden] { display:none; }
+.md-pick { display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center; padding:0.5rem; background:#fff;
+           border:1px solid var(--line); border-bottom:0; max-height:14rem; overflow:auto; }
+.md-pick button { margin:0; padding:0; background:var(--straw); border:2px solid transparent; border-radius:4px; width:84px; height:64px; }
+.md-pick button:hover { border-color:var(--moss); background:var(--straw); }
+.md-pick img { width:100%; height:100%; object-fit:cover; border-radius:2px; }
+.md-pick a { font-size:0.8rem; margin-left:0.4rem; }
 input:focus, textarea:focus, select:focus { outline:2px solid var(--moss); outline-offset:1px; border-color:var(--moss); }
 button { margin-top:1.2rem; background:var(--moss); color:#fff; border:0; font:inherit; font-weight:600;
          padding:0.6rem 1.3rem; border-radius:4px; cursor:pointer; }
@@ -2400,6 +2420,177 @@ function parent_select(int $current, int $selfId): string
     return '<select name="parent">' . $opts . '</select>';
 }
 
+/* A Markdown box with a toolbar and a Preview tab. Without JavaScript it's
+   the plain text box it always was. */
+function md_field(string $name, string $label, string $hint, string $value, string $minHeight = '22rem'): string
+{
+    $id = 'md-' . $name;
+    $b = fn(string $act, string $text, string $title) =>
+        '<button type="button" data-md="' . $act . '" title="' . e($title) . '">' . $text . '</button>';
+    return '<div class="md-field">
+        <label for="' . $id . '">' . $label . ' <span class="hint">' . $hint . '</span></label>
+        <div class="md-bar" hidden>'
+          . $b('bold', '<b>B</b>', 'Bold (Ctrl/⌘+B)')
+          . $b('italic', '<i>I</i>', 'Italic (Ctrl/⌘+I)')
+          . $b('heading', 'H', 'Heading')
+          . $b('link', 'Link', 'Link (Ctrl/⌘+K)')
+          . $b('image', 'Image', 'Picture from Media')
+          . $b('ul', '&bull; List', 'Bulleted list')
+          . $b('ol', '1. List', 'Numbered list')
+          . $b('quote', '&ldquo; Quote', 'Quote')
+          . $b('code', '&lt;/&gt;', 'Code')
+          . '<span class="grow"></span>
+          <button type="button" data-tab="write" class="on">Write</button><button type="button" data-tab="preview">Preview</button>
+        </div>
+        <textarea id="' . $id . '" name="' . e($name) . '" style="min-height:' . e($minHeight) . '">' . e($value) . '</textarea>
+        <iframe class="md-preview" title="Preview" sandbox="allow-popups allow-popups-to-escape-sandbox" hidden></iframe>
+      </div>';
+}
+
+/* The editor's script: toolbar, image picker and preview. Plain JavaScript,
+   no library. Every change goes through insertText so Ctrl/⌘+Z undoes it. */
+function md_script(): string
+{
+    $media = [];
+    foreach (media_list() as $f) {
+        $media[] = ['n' => $f, 'u' => media_url($f)];
+    }
+    $cfg = json_encode(['preview' => url('admin/preview'), 'csrf' => csrf_token(), 'media' => $media,
+                        'upload' => url('admin/media')], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
+    return <<<HTML
+<script>
+(function () {
+  var C = $cfg;
+  function put(ta, start, end, text, selA, selB) {
+    ta.focus();
+    ta.setSelectionRange(start, end);
+    if (!document.execCommand || !document.execCommand('insertText', false, text)) {
+      ta.setRangeText(text, start, end, 'end');
+    }
+    ta.setSelectionRange(start + selA, start + selB);
+  }
+  function wrap(ta, before, after, placeholder) {
+    var a = ta.selectionStart, b = ta.selectionEnd, sel = ta.value.slice(a, b) || placeholder;
+    put(ta, a, b, before + sel + after, before.length, before.length + sel.length);
+  }
+  function lines(ta, fn) {
+    // From the start of the first selected line to the end of the last one.
+    var v = ta.value, s = ta.selectionStart, e = ta.selectionEnd;
+    if (e > s && v[e - 1] === '\\n') e--;
+    var a = v.lastIndexOf('\\n', s - 1) + 1, b = v.indexOf('\\n', e);
+    if (b < 0) b = v.length;
+    var out = fn(v.slice(a, b).split('\\n')).join('\\n');
+    put(ta, a, b, out, 0, out.length);
+  }
+  function prefix(ta, mark, numbered) {
+    lines(ta, function (ls) {
+      var re = numbered ? /^\\d+\\.\\s/ : new RegExp('^' + mark.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&'));
+      var all = ls.every(function (l) { return l === '' || re.test(l); });
+      return ls.map(function (l, i) {
+        if (l === '' && ls.length > 1) return l;
+        if (all) return l.replace(re, '');
+        return (numbered ? (i + 1) + '. ' : mark) + l;
+      });
+    });
+  }
+  function act(ta, what, btn) {
+    var sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+    if (what === 'bold') wrap(ta, '**', '**', 'bold text');
+    else if (what === 'italic') wrap(ta, '*', '*', 'italic text');
+    else if (what === 'heading') prefix(ta, '## ');
+    else if (what === 'ul') prefix(ta, '- ');
+    else if (what === 'ol') prefix(ta, '', true);
+    else if (what === 'quote') prefix(ta, '> ');
+    else if (what === 'code') {
+      if (sel.indexOf('\\n') >= 0) wrap(ta, '```\\n', '\\n```', '');
+      else wrap(ta, '`', '`', 'code');
+    } else if (what === 'link') {
+      var u = window.prompt('Link to which address? (https://… or /a-page)', 'https://');
+      if (u && u !== 'https://') {
+        var a = ta.selectionStart, b = ta.selectionEnd, t = sel || 'link text';
+        put(ta, a, b, '[' + t + '](' + u + ')', 1, 1 + t.length);
+      } else ta.focus();
+    } else if (what === 'image') picker(ta, btn);
+  }
+  function picker(ta, btn) {
+    var old = document.querySelector('.md-pick'); if (old) { old.remove(); return; }
+    var box = document.createElement('div'); box.className = 'md-pick';
+    if (!C.media.length) box.innerHTML = '<p class="muted">No pictures yet.</p>';
+    C.media.forEach(function (m) {
+      var b = document.createElement('button'); b.type = 'button'; b.title = m.n;
+      var img = document.createElement('img'); img.src = m.u; img.alt = ''; img.loading = 'lazy'; b.appendChild(img);
+      b.addEventListener('click', function () {
+        var alt = m.n.replace(/\\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ');
+        var a = ta.selectionStart, e = ta.selectionEnd, md = '![' + alt + '](' + m.u + ')';
+        var pre = a > 0 && ta.value[a - 1] !== '\\n' ? '\\n\\n' : '';
+        put(ta, a, e, pre + md + '\\n', pre.length + 2, pre.length + 2 + alt.length);
+        box.remove();
+      });
+      box.appendChild(b);
+    });
+    var up = document.createElement('a'); up.href = C.upload; up.target = '_blank'; up.textContent = 'Upload a new picture in Media →';
+    box.appendChild(up);
+    var bar = btn.closest('.md-bar');
+    bar.parentNode.insertBefore(box, bar.nextSibling);
+  }
+  function preview(field, ta, frame) {
+    var fd = new FormData(); fd.append('csrf', C.csrf); fd.append('text', ta.value);
+    frame.srcdoc = '<p style="font:14px system-ui;color:#888">Loading preview…</p>';
+    fetch(C.preview, {method: 'POST', body: fd, credentials: 'same-origin'})
+      .then(function (r) { if (!r.ok) throw r.status; return r.text(); })
+      .then(function (html) {
+        frame.srcdoc = '<!doctype html><meta charset="utf-8"><base target="_blank"><style>'
+          + 'body{font:17px/1.65 Georgia,serif;color:#262219;margin:0;padding:1rem 1.25rem}'
+          + 'img{max-width:100%;height:auto}pre{background:#262219;color:#EDE9DD;padding:1rem;overflow-x:auto;border-radius:4px;font-size:.85rem}'
+          + 'code{font-family:ui-monospace,Menlo,monospace}p code,li code{background:#EDE9DD;padding:.1em .35em;border-radius:3px}'
+          + 'blockquote{margin:1.5rem 0;padding:.1rem 1.25rem;border-left:3px solid #55613B;background:#EDE9DD;font-style:italic}'
+          + 'a{color:#414B2C}h1,h2,h3{font-weight:400}</style>' + (html || '<p style="color:#888">Nothing to preview yet.</p>');
+      })
+      .catch(function () { frame.srcdoc = '<p style="font:14px system-ui;color:#8C3B2E">The preview could not be loaded. Your text is safe; try again, or save.</p>'; });
+  }
+  document.querySelectorAll('.md-field').forEach(function (field) {
+    var ta = field.querySelector('textarea'), bar = field.querySelector('.md-bar'), frame = field.querySelector('.md-preview');
+    bar.hidden = false;
+    bar.addEventListener('click', function (ev) {
+      var btn = ev.target.closest('button'); if (!btn) return;
+      if (btn.dataset.tab) {
+        var show = btn.dataset.tab === 'preview';
+        bar.querySelectorAll('[data-tab]').forEach(function (t) { t.classList.toggle('on', t === btn); });
+        bar.querySelectorAll('[data-md]').forEach(function (t) { t.disabled = show; });
+        frame.style.height = ta.offsetHeight + 'px';
+        ta.hidden = show; frame.hidden = !show;
+        var pk = field.querySelector('.md-pick'); if (pk) pk.remove();
+        if (show) preview(field, ta, frame); else ta.focus();
+        return;
+      }
+      act(ta, btn.dataset.md, btn);
+    });
+    ta.addEventListener('keydown', function (ev) {
+      if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+      var k = ev.key.toLowerCase(), m = {b: 'bold', i: 'italic', k: 'link'}[k];
+      if (m) { ev.preventDefault(); act(ta, m, bar.querySelector('[data-md="image"]')); }
+    });
+  });
+  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { var p = document.querySelector('.md-pick'); if (p) p.remove(); } });
+})();
+</script>
+HTML;
+}
+
+/* The Preview tab: the text through Wren's own Markdown, nothing else. */
+function admin_preview(): never
+{
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+        http_response_code(405);
+        exit;
+    }
+    csrf_check();
+    header('Content-Type: text/html; charset=utf-8');
+    header('X-Content-Type-Options: nosniff');
+    echo markdown((string)($_POST['text'] ?? ''));
+    exit;
+}
+
 function view_admin_edit(?array $post, string $type): never
 {
     $isNew = $post === null;
@@ -2457,8 +2648,7 @@ function view_admin_edit(?array $post, string $type): never
            <label class="check"><input type="checkbox" name="pinned" value="1" '
              . (($post['pinned'] ?? 0) ? 'checked' : '') . '>
              Pin to top <span class="hint">(stays first in article lists, whatever its date)</span></label>
-           <label>Summary for lists <span class="hint">(optional: shown in article lists instead of the automatic excerpt; Markdown, so it can include an image)</span>
-             <textarea name="summary" style="min-height:6rem">' . e($post['summary'] ?? '') . '</textarea></label>'
+           ' . md_field('summary', 'Summary for lists', '(optional: shown in article lists instead of the automatic excerpt; Markdown, so it can include an image)', (string)($post['summary'] ?? ''), '6rem')
         : '';
     $authorField = $type === 'article'
         ? '<label>Author <span class="hint">(blank = ' . (setting('author_name') !== '' ? e(setting('author_name')) . ', from Settings' : 'none; set a default in Settings') . ')</span>
@@ -2491,8 +2681,7 @@ function view_admin_edit(?array $post, string $type): never
         <datalist id="wren-media">' . $mediaOpts . '</datalist>
         ' . $authorField . '
         ' . $articleFields . '
-        <label>Body <span class="hint">(markdown — **bold**, *italic*, # headings, [links](url), ``` code; images from <a href="' . e(url('admin/media')) . '">Media</a>)</span>
-          <textarea name="body">' . e($post['body'] ?? '') . '</textarea></label>
+        ' . md_field('body', 'Body', '(Markdown: use the buttons, or type **bold**, *italic*, ## headings, [links](url); pictures from <a href="' . e(url('admin/media')) . '">Media</a>)', (string)($post['body'] ?? '')) . '
         <label class="check"><input type="checkbox" name="published" value="1" '
           . (($post['published'] ?? 1) ? 'checked' : '') . '> Published</label>
         ' . $scheduleField . '
@@ -2503,7 +2692,7 @@ function view_admin_edit(?array $post, string $type): never
           . (($post['noindex'] ?? 0) ? 'checked' : '') . '>
           Hide from search engines <span class="hint">(still visible to anyone with the link)</span></label>
         <button>' . ($isNew ? 'Create' : 'Save changes') . '</button>
-      </form>');
+      </form>' . md_script());
 }
 
 function admin_save(): never
@@ -3320,6 +3509,7 @@ if (($seg[0] ?? '') === 'admin') {
         $sub === 'settings' => view_admin_settings(),
         $sub === 'packs'    => view_admin_packs(preg_replace('/[^a-z0-9-]/', '', $seg[2] ?? '')),
         $sub === 'save'     => admin_save(),
+        $sub === 'preview'  => admin_preview(),
         $sub === 'delete'   => admin_delete(),
         $sub === 'new'      => view_admin_edit(null, in_array($seg[2] ?? '', ['page', 'link'], true) ? $seg[2] : 'article'),
         $sub === 'edit'     => (function () use ($seg) {

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.14.0 "Fasciatus" — 14 December 2026
+
+- New: a toolbar above the Body and Summary boxes, with buttons for bold,
+  italic, headings, links, bulleted and numbered lists, quotes and code.
+  Ctrl+B, Ctrl+I and Ctrl+K (⌘ on a Mac) work too. Every button can be
+  undone with Ctrl+Z like ordinary typing, and pressing a list, quote or
+  heading button again takes it off
+- New: the Image button shows your pictures from Media; click one to put it
+  in the text. A link takes you to Media to upload a new one
+- New: a Preview tab shows the text as Wren will turn it into a page,
+  without saving. It's shown in a sealed-off frame, so nothing in the text
+  can run in the admin
+- Without JavaScript, the boxes are the plain text boxes they always were
+
+
 ## 1.13.0 "Leucosticta" — 14 December 2026
 
 - New: an article's date can now be changed in the editor. It's the date
