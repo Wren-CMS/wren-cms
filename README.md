@@ -7,7 +7,7 @@ from scratch for the modern web. One PHP file, one SQLite database it creates
 itself, no framework, no Composer, no build step. Upload it, open it in a
 browser, and start writing.
 
-Version 1.12.1 — stable · MIT licence
+Version 1.13.0 "Leucosticta" — stable · MIT licence
 
 **Website:** <https://wrencms.com> · **Documentation:** <https://github.com/Wren-CMS/wren-cms/wiki>
 
@@ -76,7 +76,13 @@ and you can switch the checks off there too.
   *Search title* and *Share image*; articles carry their date and author for
   search engines and social networks. Pages such as Thanks or Privacy can be
   left out of the menu with *Show in menu*.
-- **Images:** upload JPG, PNG, GIF or WebP in the admin's Media tab, then click
+- **Article lists:** each article's *Date* can be changed in the editor,
+  *Pin to top* keeps an article first, and an optional *Summary for lists*
+  (Markdown, so it can include a picture) replaces the automatic excerpt.
+- **Site icon and logo:** upload them in Settings. The icon replaces any your
+  theme sets; the logo appears wherever the theme uses `{{logo}}` or
+  `{{brand}}` (the built-in theme does).
+- **Images:** upload JPG, PNG, GIF, WebP or SVG in the admin's Media tab, then click
   an image's address to copy ready-made markdown into any post.
 - **Comments:** readers can comment on articles (and pages, if you opt one
   in); every comment waits in the admin's Comments tab until you approve it.
@@ -95,6 +101,8 @@ things to appear:
     {{site_title}}  {{tagline}}   {{page_title}}  {{menu}}
     {{content}}     {{home_url}}  {{rss_url}}     {{year}}  {{generator}}
     {{author}}      an article's author, when one is set
+    {{logo}}        the logo from Settings, as an image (blank if none)
+    {{brand}}       the logo if there is one, otherwise the site title
 
 Article titles in lists are `<h2 class="post-title">` and a single article's
 is `<h1 class="post-title">`, so style them with `.post-title` rather than

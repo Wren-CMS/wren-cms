@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.13.0 "Leucosticta" — 14 December 2026
+
+- New: an article's date can now be changed in the editor. It's the date
+  shown on the article and the one lists are ordered by; it can't be in the
+  future (use "Publish on" to schedule). The editor also shows when the
+  article was last updated
+- New: Pin to top. A pinned article stays first in article lists, whatever
+  its date; the RSS feed stays in date order
+- New: Summary for lists. Shown in article lists instead of the automatic
+  excerpt, and written in Markdown, so it can include a picture. It's also
+  used in the RSS feed
+- New: Site icon (Settings). Upload an SVG, PNG or ICO and Wren puts it on
+  every page, replacing any icon your theme sets
+- New: Logo (Settings). Themes show it with the new {{logo}} tag, or with
+  {{brand}}, which is the logo if there is one and the site title if not.
+  The built-in theme uses {{brand}}. The logo is also given to search
+  engines as the publisher's logo
+- New: SVG images can be uploaded to Media. Each one is checked first: files
+  containing scripts, links to other files or XML entities are refused with
+  a message saying why, and SVGs opened on their own can't run anything
+- Fix: when a site had moved to a new domain, 1.12.1's notice on the Settings
+  page stopped the Save settings button from working. The button to use the
+  new address now sits at the top of the page, and Save settings works
+- Database: adds two columns to posts automatically on first load
+
+
 ## 1.12.1 — 14 December 2026
 
 - Fix: moving a site to a new domain (for example from a development

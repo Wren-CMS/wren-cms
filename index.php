@@ -1,7 +1,7 @@
 <?php
 /*
  *  Wren CMS — a whole website in one small file.
- *  Version 1.12.1
+ *  Version 1.13.0 "Leucosticta"
  *
  *  Requirements: PHP 8.1+ with PDO SQLite (standard on almost every host).
  *  Install: upload this file. Visit it in a browser. That's it.
@@ -15,7 +15,7 @@
 
 declare(strict_types=1);
 
-const WREN_VERSION = '1.12.1';
+const WREN_VERSION = '1.13.0';
 const WREN_REPO = 'Wren-CMS/wren-cms';
 
 /* Public keys of shops that sell licensed Wren themes. A licence is only
@@ -98,6 +98,13 @@ function wren_migrate(PDO $pdo): void
     if ($cols && !in_array('in_menu', $cols, true)) {
         $pdo->exec('ALTER TABLE posts ADD COLUMN in_menu INTEGER NOT NULL DEFAULT 1');
     }
+    if ($cols && !in_array('pinned', $cols, true)) {
+        // 1.13.0: pin an article to the top of lists; a summary for lists
+        $pdo->exec('ALTER TABLE posts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0');
+    }
+    if ($cols && !in_array('summary', $cols, true)) {
+        $pdo->exec('ALTER TABLE posts ADD COLUMN summary TEXT NOT NULL DEFAULT ""');
+    }
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_posts_due ON posts (published, publish_at)');
     $ucols = array_column($pdo->query('PRAGMA table_info(users)')->fetchAll(), 'name');
     if ($ucols && !in_array('totp_secret', $ucols, true)) {
@@ -149,6 +156,8 @@ function wren_schema(PDO $pdo): void
             share_image TEXT NOT NULL DEFAULT "",
             author    TEXT NOT NULL DEFAULT "",
             in_menu   INTEGER NOT NULL DEFAULT 1,
+            pinned    INTEGER NOT NULL DEFAULT 0,
+            summary   TEXT NOT NULL DEFAULT "",
             created   TEXT NOT NULL,
             updated   TEXT NOT NULL
         );
@@ -1056,14 +1065,60 @@ function unique_slug(string $slug, int $ignoreId = 0): string
 function media_dir(): string
 {
     $dir = WREN_DIR . '/media';
+    // Belt and braces: even though uploads are validated, nothing in here may
+    // ever run as PHP on Apache, and an SVG opened on its own can't run script
+    // (SVGs are also checked on upload; in pages they're shown as plain images).
+    $old = "<FilesMatch \"\\.(?i:php|phtml|phar)$\">\nRequire all denied\n</FilesMatch>\n";
+    $new = $old . "<IfModule mod_headers.c>\n<FilesMatch \"\\.(?i:svg)$\">\n"
+         . "Header set Content-Security-Policy \"default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox\"\n"
+         . "Header set X-Content-Type-Options \"nosniff\"\n</FilesMatch>\n</IfModule>\n";
     if (!is_dir($dir)) {
         mkdir($dir, 0755);
-        // Belt and braces: even though uploads are validated as images,
-        // make sure nothing in here can ever execute as PHP on Apache.
-        file_put_contents($dir . '/.htaccess',
-            "<FilesMatch \"\\.(?i:php|phtml|phar)$\">\nRequire all denied\n</FilesMatch>\n");
+    }
+    $ht = $dir . '/.htaccess';
+    // Write it fresh, or bring Wren's own older version up to date; a file the
+    // owner has edited is left alone.
+    if (!is_file($ht) || @file_get_contents($ht) === $old) {
+        @file_put_contents($ht, $new);
     }
     return $dir;
+}
+
+/* An uploaded SVG is accepted only if it's a plain drawing: no scripts, event
+   handlers, embedded web pages, external links or XML entities. Rather than
+   trying to clean a file, Wren refuses it and says why. */
+function svg_is_safe(string $svg, ?string &$why): bool
+{
+    $why = null;
+    if (!preg_match('/<svg[\s>]/i', $svg)) {
+        $why = 'That file is not an SVG image.';
+        return false;
+    }
+    if (stripos($svg, '<!ENTITY') !== false || preg_match('/<!DOCTYPE[^>]*\[/i', $svg)) {
+        $why = 'That SVG defines XML entities, which Wren doesn\'t accept. Re-export it as a plain SVG.';
+        return false;
+    }
+    // Decode entities (&#106;avascript:) and squash whitespace before looking.
+    $t = strtolower(html_entity_decode($svg, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+    $squashed = preg_replace('/[\s\x00-\x1f]+/', '', $t);
+    $bad = preg_match('/<(script|foreignobject|iframe|embed|object|handler|listener)\b/', $t)
+        || preg_match('/[\s"\'\/]on[a-z]+\s*=/', $t)
+        || preg_match('/(java|vb)script:|data:text\/html|@import/', $squashed)
+        || preg_match('/url\(\s*["\']?\s*(https?:|\/\/)/', $t);
+    // Links may only point inside the drawing (#id) or at an embedded image.
+    if (!$bad && preg_match_all('/(?:xlink:)?href\s*=\s*["\']\s*([^"\']*)/', $t, $m)) {
+        foreach ($m[1] as $h) {
+            if ($h !== '' && $h[0] !== '#' && !str_starts_with($h, 'data:image/')) {
+                $bad = true;
+                break;
+            }
+        }
+    }
+    if ($bad) {
+        $why = 'That SVG contains scripts or links to other files, which Wren doesn\'t accept. Re-export it as a plain drawing.';
+        return false;
+    }
+    return true;
 }
 
 function media_url(string $file): string
@@ -1076,7 +1131,7 @@ function media_list(): array
     $dir = media_dir();
     $out = [];
     foreach (scandir($dir) ?: [] as $f) {
-        if (preg_match('/\.(jpe?g|png|gif|webp)$/i', $f)) {
+        if (preg_match('/\.(jpe?g|png|gif|webp|svg)$/i', $f)) {
             $out[$f] = filemtime($dir . '/' . $f);
         }
     }
@@ -1084,7 +1139,7 @@ function media_list(): array
     return array_keys($out);
 }
 
-function media_accept_upload(array $file, ?string &$error): ?string
+function media_accept_upload(array $file, ?string &$error, bool $allowIco = false, string $base = ''): ?string
 {
     $error = null;
     if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
@@ -1098,22 +1153,35 @@ function media_accept_upload(array $file, ?string &$error): ?string
         $ext = 'jpg';
     }
     $allowed = ['jpg' => 'image/jpeg', 'png' => 'image/png', 'gif' => 'image/gif', 'webp' => 'image/webp'];
-    if (!isset($allowed[$ext])) {
-        $error = 'Only JPG, PNG, GIF and WebP images can be uploaded.';
-        return null;
+    if ($ext === 'svg') {
+        // SVG is text, not a bitmap: check what it contains instead.
+        if (!svg_is_safe((string)file_get_contents($file['tmp_name']), $error)) {
+            return null;
+        }
+    } elseif ($ext === 'ico' && $allowIco) {
+        if (file_get_contents($file['tmp_name'], false, null, 0, 4) !== "\x00\x00\x01\x00") {
+            $error = 'That file does not look like an ICO icon.';
+            return null;
+        }
+    } else {
+        if (!isset($allowed[$ext])) {
+            $error = 'Only JPG, PNG, GIF, WebP and SVG images can be uploaded'
+                   . ($allowIco ? ' (and ICO for the site icon).' : '.');
+            return null;
+        }
+        $mime = function_exists('finfo_open')
+            ? (finfo_file(finfo_open(FILEINFO_MIME_TYPE), $file['tmp_name']) ?: '')
+            : ($allowed[$ext]); // hosts without fileinfo still get the decode check below
+        if ($mime !== $allowed[$ext]) {
+            $error = 'That file does not look like a ' . strtoupper($ext) . ' image.';
+            return null;
+        }
+        if (@getimagesize($file['tmp_name']) === false) {
+            $error = 'That file could not be read as an image.';
+            return null;
+        }
     }
-    $mime = function_exists('finfo_open')
-        ? (finfo_file(finfo_open(FILEINFO_MIME_TYPE), $file['tmp_name']) ?: '')
-        : ($allowed[$ext]); // hosts without fileinfo still get the decode check below
-    if ($mime !== $allowed[$ext]) {
-        $error = 'That file does not look like a ' . strtoupper($ext) . ' image.';
-        return null;
-    }
-    if (@getimagesize($file['tmp_name']) === false) {
-        $error = 'That file could not be read as an image.';
-        return null;
-    }
-    $base = slugify(pathinfo($file['name'], PATHINFO_FILENAME));
+    $base = $base !== '' ? $base : slugify(pathinfo($file['name'], PATHINFO_FILENAME));
     $name = $base . '.' . $ext;
     $n = 2;
     while (file_exists(media_dir() . '/' . $name)) {
@@ -1359,6 +1427,8 @@ function pack_install(array $pack, array $values, array $opt): array
    {{site_title}} {{tagline}} {{page_title}} {{menu}} {{content}}
    {{home_url}} {{rss_url}} {{year}} {{generator}} {{seo_head}}
    {{author}} (an article's author, if one is set; blank elsewhere)
+   {{logo}} (the logo from Settings as an image; blank if none)
+   {{brand}} (the logo if there is one, otherwise the site title)
    {{url:some-slug}} for a page's address, and [[key]] for any business
    detail saved by a starter pack (e.g. [[phone]], [[email]]).              */
 
@@ -1470,8 +1540,27 @@ function home_search_title(): string
 }
 
 /* A square-ish site icon for the publisher in structured data, if the site has one. */
+/* The site icon (favicon) and logo chosen in Settings, as addresses, or "". */
+function site_asset_url(string $which): string
+{
+    $f = setting($which);
+    $path = media_dir() . '/' . $f;
+    // ?v= changes when the file does, so browsers (which cache icons hard) notice.
+    return $f !== '' && is_file($path) ? media_url($f) . '?v=' . filemtime($path) : '';
+}
+
+/* The logo as an <img>, or "" when there isn't one. */
+function site_logo_html(): string
+{
+    $u = site_asset_url('site_logo');
+    return $u === '' ? '' : '<img class="site-logo" src="' . e($u) . '" alt="' . e(setting('site_title', 'Wren')) . '">';
+}
+
 function site_icon_url(): string
 {
+    if (($logo = site_asset_url('site_logo')) !== '') {
+        return abs_src($logo);
+    }
     foreach (['apple-touch-icon.png', 'icon-512.png', 'icon.png', 'logo.png', 'favicon.png'] as $f) {
         if (is_file(WREN_DIR . '/' . $f)) {
             return abs_src($f);
@@ -1507,6 +1596,11 @@ function render(string $pageTitle, string $content, string $activeSlug = '', arr
     $details = pack_field_values();
     $theme = preg_replace_callback('/\[\[([a-z][a-z0-9_]*)\]\]/', fn($m) => e($details[$m[1]] ?? ''), $theme);
     $theme = preg_replace_callback('/\{\{url:([a-z0-9-]*)\}\}/', fn($m) => e(url($m[1])), $theme);
+    // A site icon chosen in Settings replaces any icon links the theme has.
+    $iconUrl = site_asset_url('site_icon');
+    if ($iconUrl !== '') {
+        $theme = preg_replace('/<link\b[^>]*\brel\s*=\s*["\'](?:shortcut\s+)?icon["\'][^>]*>\s*/i', '', $theme);
+    }
 
     $siteTitle = setting('site_title', 'Wren');
 
@@ -1521,6 +1615,12 @@ function render(string $pageTitle, string $content, string $activeSlug = '', arr
         $canonical .= (str_contains($canonical, '?') ? '&' : '?') . 'pg=' . (int)$seo['pg'];
     }
     $head  = '<meta name="description" content="' . e($desc) . '">' . "\n";
+    if ($iconUrl !== '') {
+        $types = ['svg' => 'image/svg+xml', 'png' => 'image/png', 'ico' => 'image/x-icon', 'gif' => 'image/gif',
+                  'jpg' => 'image/jpeg', 'webp' => 'image/webp'];
+        $head .= '<link rel="icon" href="' . e($iconUrl) . '" type="'
+               . ($types[strtolower(pathinfo(setting('site_icon'), PATHINFO_EXTENSION))] ?? 'image/png') . '">' . "\n";
+    }
     if (!empty($seo['noindex'])) {
         // Hidden from search engines: ask them not to index it, and don't claim
         // a canonical address for a page that shouldn't be in their results.
@@ -1594,6 +1694,8 @@ function render(string $pageTitle, string $content, string $activeSlug = '', arr
         '{{tagline}}'    => e(setting('tagline')),
         '{{page_title}}' => e($fullTitle),
         '{{author}}'     => e($seo['article']['author'] ?? ''),
+        '{{logo}}'       => site_logo_html(),
+        '{{brand}}'      => site_logo_html() ?: e($siteTitle),
         '{{menu}}'       => menu_html($activeSlug),
         '{{content}}'    => $content,
         '{{home_url}}'   => e(url()),
@@ -1654,6 +1756,8 @@ header.site { padding: 3.5rem 0 0; }
 }
 .masthead a { color: var(--ink); text-decoration: none; }
 .masthead a::after { content: "."; color: var(--moss); }
+.masthead a:has(img)::after { content: none; }
+.masthead img.site-logo { display: block; max-height: 4rem; width: auto; }
 .tagline { color: var(--quiet); font-style: italic; margin: 0.35rem 0 0; }
 nav.menu {
   margin: 1.75rem 0 0; padding: 0.65rem 0;
@@ -1718,7 +1822,7 @@ footer.site a { color: var(--quiet); }
 <body>
 <div class="wrap">
   <header class="site">
-    <p class="masthead"><a href="{{home_url}}">{{site_title}}</a></p>
+    <p class="masthead"><a href="{{home_url}}">{{brand}}</a></p>
     <p class="tagline">{{tagline}}</p>
     <nav class="menu">{{menu}}</nav>
   </header>
@@ -1745,7 +1849,7 @@ function view_home(string $routeBase = ''): never
     $total = (int)db()->query('SELECT COUNT(*) c FROM posts WHERE type = "article" AND published = 1')
                       ->fetch()['c'];
     $st = db()->prepare('SELECT * FROM posts WHERE type = "article" AND published = 1
-                         ORDER BY created DESC LIMIT ? OFFSET ?');
+                         ORDER BY pinned DESC, created DESC LIMIT ? OFFSET ?');
     $st->bindValue(1, $perPage, PDO::PARAM_INT);
     $st->bindValue(2, $offset, PDO::PARAM_INT);
     $st->execute();
@@ -1770,10 +1874,13 @@ function view_home(string $routeBase = ''): never
     $out = ['<h1 class="list-title">' . e($routeBase === '' ? setting('site_title', 'Wren') : setting('blog_title', 'Blog')) . '</h1>'];
     foreach ($posts as $p) {
         $link = e(url($p['slug']));
-        $out[] = '<article>'
+        // A summary (Markdown, so it may hold a picture) if there is one,
+        // otherwise the automatic plain-text excerpt as before.
+        $summary = trim((string)($p['summary'] ?? ''));
+        $out[] = '<article' . ((int)($p['pinned'] ?? 0) ? ' class="pinned"' : '') . '>'
                . '<h2 class="post-title"><a href="' . $link . '">' . e($p['title']) . '</a></h2>'
                . post_meta_html($p)
-               . '<div class="post-body"><p>' . e(excerpt($p['body'])) . '</p></div>'
+               . '<div class="post-body">' . ($summary !== '' ? markdown($summary) : '<p>' . e(excerpt($p['body'])) . '</p>') . '</div>'
                . '<a class="more" href="' . $link . '">Read on &rarr;</a>'
                . '</article>';
     }
@@ -1947,7 +2054,7 @@ function view_rss(): never
         echo '<link>' . e(abs_url($p['slug'])) . '</link>';
         echo '<guid>' . e(abs_url($p['slug'])) . '</guid>';
         echo '<pubDate>' . gmdate(DATE_RSS, strtotime($p['created'])) . '</pubDate>';
-        echo '<description>' . e(excerpt($p['body'], 500)) . '</description>';
+        echo '<description>' . e(excerpt(trim((string)$p['summary']) !== '' ? $p['summary'] : $p['body'], 500)) . '</description>';
         echo '</item>';
     }
     echo '</channel></rss>';
@@ -2055,7 +2162,7 @@ function admin_shell(string $title, string $body, bool $nav = true): never
         $flashHtml = '<p class="err">Your theme isn\'t licensed for this website: ' . e($ls['why'])
             . ' <a href="' . e(url('admin/settings')) . '#licence">Sort it out in Settings</a>.</p>' . $flashHtml;
     }
-    if ($nav && site_url_moved() && !str_contains($body, 'name="form" value="use_this_address"')) {
+    if ($nav && site_url_moved()) {
         $flashHtml = site_url_moved_notice() . $flashHtml;
     }
     if ($nav && ($up = update_available())) {
@@ -2244,6 +2351,9 @@ function view_admin_list(string $type): never
         if ((int)$p['noindex']) {
             $badge .= '<span class="draft">hidden from search</span>';
         }
+        if ((int)($p['pinned'] ?? 0)) {
+            $badge .= '<span class="draft">pinned</span>';
+        }
         if ($p['type'] === 'page' && !(int)$p['in_menu']) {
             $badge .= '<span class="draft">not in menu</span>';
         }
@@ -2335,6 +2445,21 @@ function view_admin_edit(?array $post, string $type): never
     foreach (media_list() as $f) {
         $mediaOpts .= '<option value="' . e(media_url($f)) . '">';
     }
+    // Articles: the date (editable), pin to top and a summary for lists.
+    $isArticle = $type === 'article';
+    $dateVal = !$isNew && (int)$post['published'] ? utc_to_local($post['created'], 'Y-m-d\TH:i') : '';
+    $articleFields = $isArticle
+        ? '<label>Date <span class="hint">(' . e(site_tz()->getName()) . ' time: shown on the article and used to order lists; '
+            . ($dateVal !== '' ? 'change it to move the article' : 'set when the article is published') . ')</span>
+             <input type="datetime-local" name="created_at" value="' . e($dateVal) . '">
+             <input type="hidden" name="created_orig" value="' . e($dateVal) . '">'
+            . (!$isNew ? '<span class="hint">Last updated ' . e(utc_to_local($post['updated'], 'j M Y, H:i')) . '</span>' : '') . '</label>
+           <label class="check"><input type="checkbox" name="pinned" value="1" '
+             . (($post['pinned'] ?? 0) ? 'checked' : '') . '>
+             Pin to top <span class="hint">(stays first in article lists, whatever its date)</span></label>
+           <label>Summary for lists <span class="hint">(optional: shown in article lists instead of the automatic excerpt; Markdown, so it can include an image)</span>
+             <textarea name="summary" style="min-height:6rem">' . e($post['summary'] ?? '') . '</textarea></label>'
+        : '';
     $authorField = $type === 'article'
         ? '<label>Author <span class="hint">(blank = ' . (setting('author_name') !== '' ? e(setting('author_name')) . ', from Settings' : 'none; set a default in Settings') . ')</span>
              <input name="author" value="' . e($post['author'] ?? '') . '"></label>'
@@ -2365,6 +2490,7 @@ function view_admin_edit(?array $post, string $type): never
           <input name="share_image" list="wren-media" placeholder="pick from Media or paste an address" value="' . e($post['share_image'] ?? '') . '"></label>
         <datalist id="wren-media">' . $mediaOpts . '</datalist>
         ' . $authorField . '
+        ' . $articleFields . '
         <label>Body <span class="hint">(markdown — **bold**, *italic*, # headings, [links](url), ``` code; images from <a href="' . e(url('admin/media')) . '">Media</a>)</span>
           <textarea name="body">' . e($post['body'] ?? '') . '</textarea></label>
         <label class="check"><input type="checkbox" name="published" value="1" '
@@ -2399,6 +2525,8 @@ function admin_save(): never
     $shareImage = $type === 'link' ? '' : trim((string)($_POST['share_image'] ?? ''));
     $author = $type === 'article' ? trim((string)($_POST['author'] ?? '')) : '';
     $inMenu = ($type === 'page' && !isset($_POST['in_menu'])) ? 0 : 1;
+    $pinned = ($type === 'article' && isset($_POST['pinned'])) ? 1 : 0;
+    $summary = $type === 'article' ? trim((string)($_POST['summary'] ?? '')) : '';
     $newtab = isset($_POST['newtab']) ? 1 : 0;
     $parent = (int)($_POST['parent'] ?? 0);
     if ($parent > 0) {
@@ -2443,6 +2571,20 @@ function admin_save(): never
             $published = 1;
         }
     }
+    // A date typed into the editor wins over Wren's automatic dating.
+    $setCreated = null;
+    $rawDate = $type === 'article' ? trim((string)($_POST['created_at'] ?? '')) : '';
+    if ($rawDate !== '' && $rawDate !== trim((string)($_POST['created_orig'] ?? ''))) {
+        $setCreated = local_to_utc($rawDate);
+        if ($setCreated === null) {
+            flash('The date could not be read — pick it again.');
+            redirect(url($id ? 'admin/edit/' . $id : 'admin/new/' . $type));
+        }
+        if ($setCreated > now()) {
+            flash('The date can\'t be in the future. To publish an article later, use "Publish on" instead.');
+            redirect(url($id ? 'admin/edit/' . $id : 'admin/new/' . $type));
+        }
+    }
     if ($id) {
         // An article going from unpublished to published is dated now, so a
         // draft written last week shows the day it went out. Read the old state
@@ -2455,10 +2597,10 @@ function admin_save(): never
         $st = db()->prepare('UPDATE posts SET title=?, slug=?, body=?, published=?, position=?,
                              show_title=?, description=?, allow_comments=?, parent=?, newtab=?,
                              publish_at=?, noindex=?, seo_title=?, share_image=?, author=?, in_menu=?,
-                             created=COALESCE(?, created), updated=? WHERE id=?');
+                             pinned=?, summary=?, created=COALESCE(?, created), updated=? WHERE id=?');
         $st->execute([$title, $slug, $body, $published, $position, $showTitle, $description,
                       $allowComments, $parent, $newtab, $publishAt, $noindex, $seoTitle, $shareImage,
-                      $author, $inMenu, $redate ? now() : null, now(), $id]);
+                      $author, $inMenu, $pinned, $summary, $setCreated ?? ($redate ? now() : null), now(), $id]);
         if ($parent > 0) {
             // one level deep: a page that becomes a child passes its children to the top
             db()->prepare('UPDATE posts SET parent = 0 WHERE parent = ?')->execute([$id]);
@@ -2467,11 +2609,11 @@ function admin_save(): never
     } else {
         $st = db()->prepare('INSERT INTO posts (type, slug, title, body, published, position,
                              show_title, description, allow_comments, parent, newtab, publish_at,
-                             noindex, seo_title, share_image, author, in_menu, created, updated)
-                             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+                             noindex, seo_title, share_image, author, in_menu, pinned, summary, created, updated)
+                             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
         $st->execute([$type, $slug, $title, $body, $published, $position, $showTitle, $description,
                       $allowComments, $parent, $newtab, $publishAt, $noindex, $seoTitle, $shareImage,
-                      $author, $inMenu, now(), now()]);
+                      $author, $inMenu, $pinned, $summary, $setCreated ?? now(), now()]);
         flash(ucfirst($type) . ' created.');
     }
     if ($publishAt !== '') {
@@ -2573,7 +2715,7 @@ function view_admin_media(): never
         csrf_check();
         if (isset($_POST['delete'])) {
             $f = basename((string)$_POST['delete']);
-            if (preg_match('/^[\w\-]+\.(jpe?g|png|gif|webp)$/i', $f) && is_file(media_dir() . '/' . $f)) {
+            if (preg_match('/^[\w\-]+\.(jpe?g|png|gif|webp|svg)$/i', $f) && is_file(media_dir() . '/' . $f)) {
                 unlink(media_dir() . '/' . $f);
                 flash('Image deleted.');
             }
@@ -2609,9 +2751,9 @@ function view_admin_media(): never
       <p class="lede">Upload images, then click an address to copy its markdown into any article or page.</p>
       <form method="post" enctype="multipart/form-data" class="upform">
         ' . csrf_field() . '
-        <input type="file" name="image" accept=".jpg,.jpeg,.png,.gif,.webp" required>
+        <input type="file" name="image" accept=".jpg,.jpeg,.png,.gif,.webp,.svg" required>
         <button>Upload</button>
-        <span class="muted">JPG, PNG, GIF or WebP &middot; up to ' . e($max) . '</span>
+        <span class="muted">JPG, PNG, GIF, WebP or SVG &middot; up to ' . e($max) . '</span>
       </form>
       <div class="mgrid">' . $rows . '</div>');
 }
@@ -2817,6 +2959,20 @@ function business_details_fields(): string
     return $out;
 }
 
+/* A Settings row for the site icon or logo: what's there now, a file box to
+   replace it, and a tick box to remove it. */
+function site_asset_field(string $which, string $label, string $hint, string $accept): string
+{
+    $u = site_asset_url($which);
+    $now = $u !== ''
+        ? '<span style="display:flex;gap:0.8rem;align-items:center;margin-top:0.35rem">'
+          . '<img src="' . e($u) . '" alt="" style="max-height:48px;max-width:160px;background:#fff;border:1px solid var(--line);padding:4px;border-radius:4px">'
+          . '<label class="check" style="margin:0"><input type="checkbox" name="remove_' . $which . '" value="1"> Remove</label></span>'
+        : '';
+    return '<label>' . e($label) . ' <span class="hint">(' . e($hint) . ')</span>' . $now
+         . '<input type="file" name="' . $which . '" accept="' . e($accept) . '"></label>';
+}
+
 function site_url_warning(): string
 {
     $want = site_url();
@@ -2825,7 +2981,10 @@ function site_url_warning(): string
         return '';
     }
     if (site_url_moved()) {
-        return site_url_moved_notice();
+        // Text only: this sits inside the Settings form, and a form can't
+        // hold another form (the button is in the notice at the top).
+        return '<p class="err">This site is being used at <strong>' . e(request_origin()) . '</strong>, not its Site address <strong>'
+            . e($want) . '</strong>. If it has moved, use the button at the top of this page, or type the new address here and save.</p>';
     }
     return '<p class="err">You\'re using the admin at <strong>' . e($have) . '</strong>, but the Site address is <strong>'
         . e($want) . '</strong>. Visitors on this address are sent there. If that\'s wrong, correct the Site address and save.</p>';
@@ -2942,6 +3101,26 @@ function view_admin_settings(): never
             set_setting('site_url_set', '1');
             set_setting('site_title', trim((string)($_POST['site_title'] ?? 'Wren')));
             set_setting('home_seo_title', trim((string)($_POST['home_seo_title'] ?? '')));
+            // Site icon and logo: a new upload replaces the old file; Remove clears it.
+            $assetMsg = '';
+            foreach (['site_icon' => 'site-icon', 'site_logo' => 'site-logo'] as $which => $base) {
+                $oldFile = setting($which);
+                if (!empty($_FILES[$which]['name'])) {
+                    $saved = media_accept_upload($_FILES[$which], $err, $which === 'site_icon', $base);
+                    if ($saved === null) {
+                        $assetMsg .= ' ' . ($which === 'site_icon' ? 'Site icon' : 'Logo') . ' not saved: ' . $err;
+                        continue;
+                    }
+                    set_setting($which, $saved);
+                } elseif (isset($_POST['remove_' . $which])) {
+                    set_setting($which, '');
+                } else {
+                    continue;
+                }
+                if ($oldFile !== '' && $oldFile !== setting($which) && is_file(media_dir() . '/' . basename($oldFile))) {
+                    @unlink(media_dir() . '/' . basename($oldFile));
+                }
+            }
             set_setting('author_name', trim((string)($_POST['author_name'] ?? '')));
             set_setting('tagline', trim((string)($_POST['tagline'] ?? '')));
             set_setting('posts_per_page', (string)max(1, (int)($_POST['posts_per_page'] ?? 5)));
@@ -2973,7 +3152,7 @@ function view_admin_settings(): never
                 }
                 set_setting('pack_fields', json_encode($pf));
             }
-            flash('Settings saved.');
+            flash('Settings saved.' . $assetMsg);
         }
         redirect(url('admin/settings'));
     }
@@ -2990,10 +3169,10 @@ function view_admin_settings(): never
     }
     admin_shell('Settings', '
       <h1>Settings</h1>
-      <form method="post">
+      <form method="post" enctype="multipart/form-data">
         ' . csrf_field() . '
         <input type="hidden" name="form" value="site">
-        <label>Site address <span class="hint">(the one address search engines should use, e.g. https://example.com; visitors on www., http or any other address are sent here. Blank = whatever address is used)</span>
+        <label>Site address <span class="hint">(the one address search engines should use, e.g. https://example.com; visitors on its www. or http form are sent here. Blank = whatever address is used)</span>
           <input name="site_url" placeholder="https://example.com" value="' . e(site_url()) . '"></label>
         ' . site_url_warning() . '
         <label>Site title <input name="site_title" required value="' . e(setting('site_title', 'Wren')) . '"></label>
@@ -3006,6 +3185,8 @@ function view_admin_settings(): never
           <input name="meta_description" maxlength="300" value="' . e(setting('meta_description')) . '"></label>
         <label>Social share image URL <span class="hint">(optional, used by Open Graph)</span>
           <input name="og_image" value="' . e(setting('og_image')) . '"></label>
+        ' . site_asset_field('site_icon', 'Site icon', 'the little picture in the browser tab: SVG, PNG or ICO, square; replaces any icon your theme sets', '.svg,.png,.ico') . '
+        ' . site_asset_field('site_logo', 'Logo', 'SVG, PNG, JPG, GIF or WebP; shown by themes that use {{logo}} or {{brand}}, including the built-in one, and given to search engines', '.svg,.png,.jpg,.jpeg,.gif,.webp') . '
         <label>Homepage shows <span class="hint">(pick a page to run a page-first site)</span>
           <select name="home_page">' . $opts . '</select></label>
         <div class="row">
