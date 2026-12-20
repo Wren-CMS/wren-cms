@@ -7,7 +7,7 @@ from scratch for the modern web. One PHP file, one SQLite database it creates
 itself, no framework, no Composer, no build step. Upload it, open it in a
 browser, and start writing.
 
-Version 1.15.0 "Leucophrys" — stable · MIT licence
+Version 1.16.0 "Nigricapillus" — stable · MIT licence
 
 **Website:** <https://wrencms.com> · **Documentation:** <https://github.com/Wren-CMS/wren-cms/wiki>
 
@@ -93,8 +93,13 @@ and you can switch the checks off there too.
   Honeypot and rate-limiting keep casual spam out; each post has its own
   "Allow comments" switch, plus a site-wide toggle in Settings.
 - **Page-first site:** in Settings, set *Homepage shows* to any page and your
-  front page becomes that page; the article list moves to its own menu entry
-  (name and address configurable, "Blog" by default).
+  front page becomes that page. Pages nested under it appear in a dropdown
+  under *Home*.
+- **Where articles are listed:** tick *Show the article list on this page*
+  on any page and its text appears with the latest articles below it. It's an
+  ordinary page, so its name, address and place in the menu are set like any
+  other. With no such page, a site whose homepage shows *Latest articles*
+  lists them there, and a page-first site doesn't list them at all.
 
 ## Theming
 

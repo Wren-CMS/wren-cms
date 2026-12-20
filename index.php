@@ -1,7 +1,7 @@
 <?php
 /*
  *  Wren CMS — a whole website in one small file.
- *  Version 1.15.0 "Leucophrys"
+ *  Version 1.16.0 "Nigricapillus"
  *
  *  Requirements: PHP 8.1+ with PDO SQLite (standard on almost every host).
  *  Install: upload this file. Visit it in a browser. That's it.
@@ -15,7 +15,7 @@
 
 declare(strict_types=1);
 
-const WREN_VERSION = '1.15.0';
+const WREN_VERSION = '1.16.0';
 const WREN_REPO = 'Wren-CMS/wren-cms';
 
 /* Public keys of shops that sell licensed Wren themes. A licence is only
@@ -105,6 +105,10 @@ function wren_migrate(PDO $pdo): void
     if ($cols && !in_array('summary', $cols, true)) {
         $pdo->exec('ALTER TABLE posts ADD COLUMN summary TEXT NOT NULL DEFAULT ""');
     }
+    if ($cols && !in_array('lists_articles', $cols, true)) {
+        // 1.16.0: the page that shows the article list (at most one)
+        $pdo->exec('ALTER TABLE posts ADD COLUMN lists_articles INTEGER NOT NULL DEFAULT 0');
+    }
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_posts_due ON posts (published, publish_at)');
     $ucols = array_column($pdo->query('PRAGMA table_info(users)')->fetchAll(), 'name');
     if ($ucols && !in_array('totp_secret', $ucols, true)) {
@@ -158,6 +162,7 @@ function wren_schema(PDO $pdo): void
             in_menu   INTEGER NOT NULL DEFAULT 1,
             pinned    INTEGER NOT NULL DEFAULT 0,
             summary   TEXT NOT NULL DEFAULT "",
+            lists_articles INTEGER NOT NULL DEFAULT 0,
             created   TEXT NOT NULL,
             updated   TEXT NOT NULL
         );
@@ -1411,6 +1416,15 @@ function pack_install(array $pack, array $values, array $opt): array
             $fields[$f['key']] = ['label' => (string)($f['label'] ?? $f['key']),
                                   'value' => (string)($values[$f['key']] ?? '')];
         }
+        // Packs made before 1.16.0 describe the articles page with settings;
+        // turn that into the page that shows the article list.
+        $ps = $pack['settings'] ?? [];
+        if (!empty($opt['home']) && (isset($ps['blog_title']) || isset($ps['blog_slug']))
+            && setting('home_page') !== '' && !article_list_where_page()) {
+            make_article_list_page(pack_fill((string)($ps['blog_title'] ?? 'Blog'), $values, false),
+                                   pack_fill((string)($ps['blog_slug'] ?? ($ps['blog_title'] ?? 'blog')), $values, false),
+                                   (int)($ps['blog_position'] ?? 0));
+        }
         set_setting('pack_fields', json_encode($fields));
         set_setting('pack_installed', $pack['id'] . '@' . ($pack['version'] ?? '1'));
         $pdo->commit();
@@ -1432,6 +1446,41 @@ function pack_install(array $pack, array $values, array $opt): array
    {{url:some-slug}} for a page's address, and [[key]] for any business
    detail saved by a starter pack (e.g. [[phone]], [[email]]).              */
 
+/* Make (or reuse) the page that lists articles. Used when upgrading from the
+   old Settings fields and when a starter pack still uses them. A page that
+   already has the slug becomes the list page rather than moving the address. */
+function make_article_list_page(string $title, string $slug, int $position): void
+{
+    $slug = slugify($slug) ?: 'blog';
+    $st = db()->prepare('SELECT id FROM posts WHERE slug = ? AND type = "page"');
+    $st->execute([$slug]);
+    $id = (int)($st->fetch()['id'] ?? 0);
+    if (!$id) {
+        db()->prepare('INSERT INTO posts (type, slug, title, body, published, position, show_title,
+                       allow_comments, lists_articles, created, updated) VALUES ("page", ?, ?, "", 1, ?, 1, 0, 1, ?, ?)')
+            ->execute([unique_slug($slug), $title !== '' ? $title : 'Blog', $position, now(), now()]);
+        $id = (int)db()->lastInsertId();
+    }
+    db()->prepare('UPDATE posts SET lists_articles = (id = ?) WHERE type = "page"')->execute([$id]);
+}
+
+/* Once, on the first visit after upgrading to 1.16.0: a page-first site that
+   has articles gets its articles page (name, address and menu position from
+   the old Settings), so its menu and addresses stay exactly as they were. */
+function articles_page_migrate(): void
+{
+    if (setting('articles_page_v') === '1') {
+        return;
+    }
+    set_setting('articles_page_v', '1');
+    $hasArticles = (int)db()->query('SELECT COUNT(*) c FROM posts WHERE type = "article"')->fetch()['c'] > 0;
+    $hasList = (int)db()->query('SELECT COUNT(*) c FROM posts WHERE lists_articles = 1')->fetch()['c'] > 0;
+    if (setting('home_page') !== '' && $hasArticles && !$hasList) {
+        make_article_list_page(setting('blog_title', 'Blog'), setting('blog_slug', 'blog'),
+                               (int)setting('blog_position', '0'));
+    }
+}
+
 function menu_html(string $activeSlug = ''): string
 {
     $homePage = setting('home_page');
@@ -1446,15 +1495,18 @@ function menu_html(string $activeSlug = ''): string
     $isHome = fn(array $r) => $homePage !== '' && $r['type'] === 'page' && $r['slug'] === $homePage;
     $tops = [];
     $children = [];
+    $homeKids = [];
     foreach ($rows as $r) {
         if ($isHome($r)) {
             continue; // shown as Home already
         }
         $pid = (int)$r['parent'];
-        if ($pid && isset($byId[$pid]) && !$isHome($byId[$pid])) {
+        if ($pid && isset($byId[$pid]) && $isHome($byId[$pid])) {
+            $homeKids[] = $r; // nested under the homepage: a dropdown under Home
+        } elseif ($pid && isset($byId[$pid])) {
             $children[$pid][] = $r;
         } else {
-            $tops[] = $r; // no parent, or parent unpublished/deleted/is-homepage: promote
+            $tops[] = $r; // no parent, or parent unpublished/deleted/not in menu: promote
         }
     }
     $link = function (array $r) use ($activeSlug) {
@@ -1471,13 +1523,13 @@ function menu_html(string $activeSlug = ''): string
     };
     $entries = [];
     $cls = ($activeSlug === '' ? ' class="active"' : '');
-    $entries[] = [PHP_INT_MIN, '<a href="' . e(url()) . '"' . $cls . '>Home</a>'];
-    if ($homePage !== '') {
-        $blogSlug = setting('blog_slug', 'blog');
-        $cls = ($activeSlug === $blogSlug ? ' class="active"' : '');
-        $entries[] = [(int)setting('blog_position', '0'),
-            '<a href="' . e(url($blogSlug)) . '"' . $cls . '>' . e(setting('blog_title', 'Blog')) . '</a>'];
+    $home = '<a href="' . e(url()) . '"' . $cls . '>Home</a>';
+    if ($homeKids) {
+        $branchActive = $activeSlug === '' || in_array($activeSlug, array_column($homeKids, 'slug'), true);
+        $home = '<span class="menu-sub' . ($branchActive ? ' active-branch' : '') . '">' . $home
+              . '<span class="menu-drop">' . implode('', array_map($link, $homeKids)) . '</span></span>';
     }
+    $entries[] = [PHP_INT_MIN, $home];
     foreach ($tops as $r) {
         $kids = $children[$r['id']] ?? [];
         if (!$kids) {
@@ -1779,6 +1831,8 @@ article + article { margin-top: 3rem; padding-top: 3rem; border-top: 1px solid v
 .post-title { font-size: 1.75rem; font-weight: 400; margin: 0 0 0.3rem; line-height: 1.25; }
 .post-title a { color: var(--ink); text-decoration: none; }
 .post-title a:hover { color: var(--moss-d); }
+.list-intro { margin-bottom: 3rem; }
+.no-articles { color: var(--quiet); }
 .list-title {
   font-family: system-ui, -apple-system, sans-serif; font-size: 0.85rem; font-weight: 600;
   color: var(--quiet); letter-spacing: 0.08em; text-transform: uppercase; margin: 0 0 1.5rem;
@@ -1851,8 +1905,11 @@ HTML;
 
 /* ----------------------------------------------------------- public views */
 
-function view_home(string $routeBase = ''): never
+/* The article list: on the homepage when it shows "Latest articles", or on
+   the page that has "Show the article list" ticked (its text goes above). */
+function view_article_list(?array $page = null, bool $asHome = false): never
 {
+    $routeBase = $page && !$asHome ? $page['slug'] : '';
     $perPage = max(1, (int)setting('posts_per_page', '5'));
     $pg = max(1, (int)($_GET['pg'] ?? 1));
     $offset = ($pg - 1) * $perPage;
@@ -1866,14 +1923,38 @@ function view_home(string $routeBase = ''): never
     $st->execute();
     $posts = $st->fetchAll();
 
-    $listTitle = $routeBase === '' ? '' : setting('blog_title', 'Blog');
+    $listTitle = $asHome || !$page ? '' : $page['title'];
     $listSeo = ['route' => $routeBase, 'pg' => $pg];
-    if ($routeBase === '') {
-        $listSeo['title'] = home_search_title() . ($pg > 1 ? ' · Page ' . $pg : '');
+    $seoTitle = $page ? trim((string)($page['seo_title'] ?? '')) : '';
+    if ($seoTitle !== '' || $asHome || !$page) {
+        $listSeo['title'] = ($seoTitle !== '' ? $seoTitle : home_search_title()) . ($pg > 1 ? ' · Page ' . $pg : '');
     } elseif ($pg > 1) {
         $listTitle .= ' · Page ' . $pg;
     }
+    if ($page) {
+        $listSeo['description'] = trim((string)($page['description'] ?? '')) ?: ($page['body'] !== '' ? excerpt($page['body'], 158) : '');
+        $listSeo['noindex'] = (int)($page['noindex'] ?? 0) === 1;
+        $listSeo['image'] = trim((string)($page['share_image'] ?? ''));
+    }
 
+    // The page's own heading and text, above the list (first page only).
+    // A list page with no text keeps the small list heading it always had.
+    $intro = '';
+    $listH1 = '<h1 class="list-title">' . e($page ? $page['title'] : setting('site_title', 'Wren')) . '</h1>';
+    if ($page && trim($page['body']) !== '') {
+        $intro = $pg === 1
+            ? '<article class="list-intro">'
+              . ((int)($page['show_title'] ?? 1) ? '<h1 class="post-title">' . e($page['title']) . '</h1>' : '')
+              . '<div class="post-body">' . markdown($page['body']) . '</div></article>'
+            : '';
+        $listH1 = $pg === 1 ? '' : $listH1;
+    } elseif ($page && !(int)($page['show_title'] ?? 1)) {
+        $listH1 = '';
+    }
+
+    if (!$posts && $pg === 1 && $page) {
+        render($listTitle, ($listH1 . $intro) . '<p class="no-articles">No articles yet.</p>', $routeBase, $listSeo);
+    }
     if (!$posts && $pg === 1) {
         $content = '<article><h1 class="post-title">Nothing here yet</h1>'
                  . '<div class="post-body"><p>This site runs on Wren. '
@@ -1882,7 +1963,7 @@ function view_home(string $routeBase = ''): never
     }
 
     // One H1 for the list itself; each article in it is an H2.
-    $out = ['<h1 class="list-title">' . e($routeBase === '' ? setting('site_title', 'Wren') : setting('blog_title', 'Blog')) . '</h1>'];
+    $out = [$listH1 . $intro];
     foreach ($posts as $p) {
         $link = e(url($p['slug']));
         // A summary (Markdown, so it may hold a picture) if there is one,
@@ -2026,6 +2107,9 @@ function post_nav_html(array $post): string
 
 function view_post(array $post, bool $asHome = false): never
 {
+    if ($post['type'] === 'page' && (int)($post['lists_articles'] ?? 0)) {
+        view_article_list($post, $asHome);
+    }
     $meta = $post['type'] === 'article' ? post_meta_html($post) : '';
     $h1 = ($post['show_title'] ?? 1)
         ? '<h1 class="post-title">' . e($post['title']) . '</h1>'
@@ -2108,9 +2192,6 @@ function view_sitemap(): never
     $hp = $homePage !== '' ? post_by_slug($homePage) : null;
     if (!$hp || !(int)$hp['noindex']) {
         echo '<url><loc>' . e(abs_url()) . '</loc></url>' . "\n";
-    }
-    if ($homePage !== '') {
-        echo '<url><loc>' . e(abs_url(setting('blog_slug', 'blog'))) . '</loc></url>' . "\n";
     }
     $st = db()->query('SELECT slug, updated FROM posts WHERE published = 1 AND noindex = 0
                        AND type IN ("article", "page") ORDER BY type, created');
@@ -2409,6 +2490,9 @@ function view_admin_list(string $type): never
         if ((int)$p['noindex']) {
             $badge .= '<span class="draft">hidden from search</span>';
         }
+        if ((int)($p['lists_articles'] ?? 0)) {
+            $badge .= '<span class="draft">article list</span>';
+        }
         if ((int)($p['pinned'] ?? 0)) {
             $badge .= '<span class="draft">pinned</span>';
         }
@@ -2667,7 +2751,10 @@ function view_admin_edit(?array $post, string $type): never
              Show title on the page <span class="hint">(untick for a homepage)</span></label>
            <label class="check"><input type="checkbox" name="in_menu" value="1" '
              . (($post['in_menu'] ?? 1) ? 'checked' : '') . '>
-             Show in menu <span class="hint">(untick for pages such as Thanks or Privacy that are linked from elsewhere; they still work)</span></label>'
+             Show in menu <span class="hint">(untick for pages such as Thanks or Privacy that are linked from elsewhere; they still work)</span></label>
+           <label class="check"><input type="checkbox" name="lists_articles" value="1" '
+             . (($post['lists_articles'] ?? 0) ? 'checked' : '') . '>
+             Show the article list on this page <span class="hint">(the page\'s text appears above the list; only one page can do this)</span></label>'
         : '';
     $seoLen = mb_strlen((string)($post['seo_title'] ?? ''));
     $mediaOpts = '';
@@ -2752,6 +2839,7 @@ function admin_save(): never
     $shareImage = $type === 'link' ? '' : trim((string)($_POST['share_image'] ?? ''));
     $author = $type === 'article' ? trim((string)($_POST['author'] ?? '')) : '';
     $inMenu = ($type === 'page' && !isset($_POST['in_menu'])) ? 0 : 1;
+    $listsArticles = ($type === 'page' && isset($_POST['lists_articles'])) ? 1 : 0;
     $pinned = ($type === 'article' && isset($_POST['pinned'])) ? 1 : 0;
     $summary = $type === 'article' ? trim((string)($_POST['summary'] ?? '')) : '';
     $newtab = isset($_POST['newtab']) ? 1 : 0;
@@ -2824,10 +2912,10 @@ function admin_save(): never
         $st = db()->prepare('UPDATE posts SET title=?, slug=?, body=?, published=?, position=?,
                              show_title=?, description=?, allow_comments=?, parent=?, newtab=?,
                              publish_at=?, noindex=?, seo_title=?, share_image=?, author=?, in_menu=?,
-                             pinned=?, summary=?, created=COALESCE(?, created), updated=? WHERE id=?');
+                             pinned=?, summary=?, lists_articles=?, created=COALESCE(?, created), updated=? WHERE id=?');
         $st->execute([$title, $slug, $body, $published, $position, $showTitle, $description,
                       $allowComments, $parent, $newtab, $publishAt, $noindex, $seoTitle, $shareImage,
-                      $author, $inMenu, $pinned, $summary, $setCreated ?? ($redate ? now() : null), now(), $id]);
+                      $author, $inMenu, $pinned, $summary, $listsArticles, $setCreated ?? ($redate ? now() : null), now(), $id]);
         if ($parent > 0) {
             // one level deep: a page that becomes a child passes its children to the top
             db()->prepare('UPDATE posts SET parent = 0 WHERE parent = ?')->execute([$id]);
@@ -2836,15 +2924,27 @@ function admin_save(): never
     } else {
         $st = db()->prepare('INSERT INTO posts (type, slug, title, body, published, position,
                              show_title, description, allow_comments, parent, newtab, publish_at,
-                             noindex, seo_title, share_image, author, in_menu, pinned, summary, created, updated)
-                             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+                             noindex, seo_title, share_image, author, in_menu, pinned, summary, lists_articles,
+                             created, updated)
+                             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
         $st->execute([$type, $slug, $title, $body, $published, $position, $showTitle, $description,
                       $allowComments, $parent, $newtab, $publishAt, $noindex, $seoTitle, $shareImage,
-                      $author, $inMenu, $pinned, $summary, $setCreated ?? now(), now()]);
+                      $author, $inMenu, $pinned, $summary, $listsArticles, $setCreated ?? now(), now()]);
+        $id = (int)db()->lastInsertId();
         flash(ucfirst($type) . ' created.');
     }
     if ($publishAt !== '') {
         flash('Scheduled for ' . schedule_label($publishAt, true) . '.');
+    }
+    if ($listsArticles) {
+        // Only one page shows the list: this one takes over from any other.
+        $st = db()->prepare('SELECT title FROM posts WHERE lists_articles = 1 AND id != ?');
+        $st->execute([$id]);
+        $was = $st->fetchAll(PDO::FETCH_COLUMN);
+        db()->prepare('UPDATE posts SET lists_articles = 0 WHERE id != ?')->execute([$id]);
+        if ($was) {
+            flash(($type === 'page' ? 'Saved' : 'Created') . '. The article list has moved here from "' . implode('", "', $was) . '".');
+        }
     }
     if ($published && $type !== 'link' && !$noindex) {
         indexnow_ping([abs_url($slug === setting('home_page') ? '' : $slug), abs_url()]);
@@ -3200,6 +3300,29 @@ function site_asset_field(string $which, string $label, string $hint, string $ac
          . '<input type="file" name="' . $which . '" accept="' . e($accept) . '"></label>';
 }
 
+/* One line for Settings saying where the article list is shown. */
+function article_list_where_page(): ?array
+{
+    return db()->query('SELECT id, title, published FROM posts WHERE type = "page" AND lists_articles = 1 LIMIT 1')->fetch() ?: null;
+}
+
+function articles_where(): string
+{
+    $p = article_list_where_page();
+    // A homepage page that has since been deleted means the homepage lists articles again.
+    $home = setting('home_page');
+    $home = $home !== '' && post_by_slug($home) ? $home : '';
+    if ($p) {
+        return 'Articles are listed on ' . ($home === '' ? 'the homepage and on ' : '')
+            . 'the page <a href="' . e(url('admin/edit/' . $p['id'])) . '">' . e($p['title']) . '</a>'
+            . ((int)$p['published'] ? '' : ' (a draft, so they aren\'t listed anywhere yet)')
+            . '. To list them elsewhere, tick "Show the article list on this page" on another page.';
+    }
+    return $home === ''
+        ? 'Articles are listed on the homepage. To list them on a page instead, tick "Show the article list on this page" when editing that page.'
+        : 'Articles aren\'t listed on any page. To list them, tick "Show the article list on this page" when editing a page.';
+}
+
 function site_url_warning(): string
 {
     $want = site_url();
@@ -3366,11 +3489,6 @@ function view_admin_settings(): never
                 $hp = ''; // only published pages can be the homepage
             }
             set_setting('home_page', $hp);
-            $bt = trim((string)($_POST['blog_title'] ?? '')) ?: 'Blog';
-            set_setting('blog_title', $bt);
-            $bs = slugify((string)($_POST['blog_slug'] ?? '') !== '' ? (string)$_POST['blog_slug'] : $bt);
-            set_setting('blog_slug', $bs);
-            set_setting('blog_position', (string)(int)($_POST['blog_position'] ?? 0));
             if ($pf = pack_fields()) {
                 foreach ($pf as $k => $f) {
                     if (isset($_POST['pf'][$k])) {
@@ -3416,14 +3534,7 @@ function view_admin_settings(): never
         ' . site_asset_field('site_logo', 'Logo', 'SVG, PNG, JPG, GIF or WebP; shown by themes that use {{logo}} or {{brand}}, including the built-in one, and given to search engines', '.svg,.png,.jpg,.jpeg,.gif,.webp') . '
         <label>Homepage shows <span class="hint">(pick a page to run a page-first site)</span>
           <select name="home_page">' . $opts . '</select></label>
-        <div class="row">
-          <label>Articles page name <span class="hint">(menu label when a page is the homepage)</span>
-            <input name="blog_title" value="' . e(setting('blog_title', 'Blog')) . '"></label>
-          <label>Articles page slug
-            <input name="blog_slug" value="' . e(setting('blog_slug', 'blog')) . '"></label>
-          <label>Articles menu position <span class="hint">(orders it among your pages)</span>
-            <input type="number" name="blog_position" value="' . e(setting('blog_position', '0')) . '"></label>
-        </div>
+        <p class="muted" style="margin:0.35rem 0 0">' . articles_where() . '</p>
         <div class="row">
           <label>Articles per page
             <input type="number" name="posts_per_page" min="1" value="' . e(setting('posts_per_page', '5')) . '"></label>
@@ -3494,6 +3605,7 @@ if (needs_setup()) {
 }
 
 publish_due();
+articles_page_migrate();
 
 // Fill in the Site address the first time the owner uses the admin after
 // upgrading (not on a visitor's request, which might arrive on www. or http).
@@ -3561,16 +3673,12 @@ if (($seg[0] ?? '') === 'admin') {
 }
 
 $homePage = setting('home_page');
-$blogSlug = setting('blog_slug', 'blog');
 
 if ($q === '') {
     if ($homePage !== '' && ($hp = post_by_slug($homePage))) {
         view_post($hp, true);
     }
-    view_home();
-}
-if ($homePage !== '' && $q === $blogSlug) {
-    view_home($blogSlug);
+    view_article_list();
 }
 if ($q === 'rss') {
     view_rss();

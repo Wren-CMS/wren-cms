@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.16.0 "Nigricapillus" — 20 December 2026
+
+- New: the article list is now a page. Tick "Show the article list on this
+  page" on any page and the latest articles appear below its text. Its
+  name, address, menu position and dropdown are set in the page editor like
+  any other page, it can have its own introduction, and it can even be the
+  homepage. Only one page can show the list; ticking it on another page
+  moves it there
+- The three "Articles page" fields have gone from Settings, which now just
+  says where articles are listed
+- A page-first site with no article list page shows no articles link in
+  the menu, so a site without articles no longer has an empty Blog page
+- Pages nested under the homepage now appear in a dropdown under Home,
+  instead of being moved up to the top of the menu
+- Upgrading: a page-first site that has articles gets its articles page made
+  automatically, with the same name, address and menu position as before,
+  so nothing visible changes. A site with no articles gets none. Sites whose
+  homepage lists the articles are unchanged
+- Starter packs that still describe the articles page in their settings
+  keep working: installing one creates the list page for you
+
+
 ## 1.15.0 "Leucophrys" — 14 December 2026
 
 - New: each article now ends with links to the next older and next newer
