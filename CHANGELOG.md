@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.17.0 "Felix" — 23 December 2026
+
+- New: article lists can show a small picture beside each article's
+  summary. The picture is the article's Share image, or
+  failing that the first picture in its text; articles with neither show
+  just their text, as before. It's cropped to a tidy 4:3 and links to the
+  article
+- An article whose summary already holds a picture shows that picture
+  rather than a second one
+- New setting, "Pictures in article lists": on the right, on the left, or
+  none. Starter packs can set it too, with `list_thumbs`
+- Upgrading changes nothing: on existing sites the setting starts at None,
+  so article lists look exactly as before until you turn pictures on. New
+  sites start with pictures on the right
+- On narrow screens the picture is smaller and the text wraps beneath it
+- Theme authors: the picture is `a.post-thumb`, and its article gets the
+  classes `has-thumb` and `thumb-right` or `thumb-left`. Wren's default
+  styling for it is easily overridden
+
 ## 1.16.0 "Nigricapillus" — 20 December 2026
 
 - New: the article list is now a page. Tick "Show the article list on this

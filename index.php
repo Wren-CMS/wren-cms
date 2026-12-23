@@ -15,7 +15,7 @@
 
 declare(strict_types=1);
 
-const WREN_VERSION = '1.16.0';
+const WREN_VERSION = '1.17.0';
 const WREN_REPO = 'Wren-CMS/wren-cms';
 
 /* Public keys of shops that sell licensed Wren themes. A licence is only
@@ -1393,7 +1393,7 @@ function pack_install(array $pack, array $values, array $opt): array
         }
 
         $allowed = ['site_title', 'tagline', 'meta_description', 'og_image', 'blog_title', 'blog_slug',
-                    'blog_position', 'posts_per_page', 'comments', 'home_page'];
+                    'blog_position', 'posts_per_page', 'list_thumbs', 'comments', 'home_page'];
         foreach ($pack['settings'] ?? [] as $name => $value) {
             if (!in_array($name, $allowed, true)) {
                 continue;
@@ -1467,6 +1467,16 @@ function make_article_list_page(string $title, string $slug, int $position): voi
 /* Once, on the first visit after upgrading to 1.16.0: a page-first site that
    has articles gets its articles page (name, address and menu position from
    the old Settings), so its menu and addresses stay exactly as they were. */
+/* Sites made before 1.17.0 keep their article lists exactly as they were:
+   pictures start switched off, and the owner can turn them on in Settings.
+   New sites get them on the right, set when the site is created. */
+function list_thumbs_migrate(): void
+{
+    if (!array_key_exists('list_thumbs', settings_cache())) {
+        set_setting('list_thumbs', 'none');
+    }
+}
+
 function articles_page_migrate(): void
 {
     if (setting('articles_page_v') === '1') {
@@ -1577,6 +1587,22 @@ function first_image(string $html): ?array
     };
     $src = $attr('src');
     return $src === '' ? null : ['src' => $src, 'alt' => $attr('alt')];
+}
+
+/* The picture for an article in article lists: its Share image, else the
+   first picture in its text, or "" if it has neither. */
+function article_thumb(array $p): string
+{
+    $share = trim((string)($p['share_image'] ?? ''));
+    if ($share !== '') {
+        return $share;
+    }
+    // Only the text needs rendering, and only when it holds a picture at all.
+    $body = (string)($p['body'] ?? '');
+    if (!preg_match('/!\[|<img\b/i', $body)) {
+        return '';
+    }
+    return first_image(markdown($body))['src'] ?? '';
 }
 
 /* The homepage's <title>: the Home page search title setting, or "Site title · Tagline". */
@@ -1729,6 +1755,17 @@ function render(string $pageTitle, string $content, string $activeSlug = '', arr
                . '</script>' . "\n";
     }
     $head .= '<meta name="twitter:card" content="' . ($img !== '' ? 'summary_large_image' : 'summary') . '">';
+    if (str_contains($content, 'class="post-thumb"')) {
+        $head .= "\n" . '<style>:where(article.has-thumb)::after{content:"";display:table;clear:both}'
+               . ':where(.post-thumb){display:block;width:9rem;max-width:35%;margin:.3rem 0 .6rem}'
+               . ':where(.thumb-right .post-thumb){float:right;margin-left:1.25rem}'
+               . ':where(.thumb-left .post-thumb){float:left;margin-right:1.25rem}'
+               . ':where(.post-thumb img){display:block;width:100%;height:auto;aspect-ratio:4/3;object-fit:cover;border-radius:4px}'
+               . ':where(article.has-thumb .post-body){overflow:hidden}'
+               . ':where(article.has-thumb .post-body>:first-child){margin-top:0}'
+               . '@media (max-width:540px){:where(.post-thumb){width:6.5rem;margin-bottom:.3rem}'
+               . ':where(article.has-thumb .post-body){overflow:visible}}</style>';
+    }
     if (str_contains($content, 'class="post-nav"')) {
         $head .= "\n" . '<style>:where(.post-nav){display:flex;justify-content:space-between;gap:1.5em;'
                . 'margin:2em 0 0;padding-top:1em;border-top:1px solid rgba(0,0,0,.1)}'
@@ -1907,6 +1944,13 @@ HTML;
 
 /* The article list: on the homepage when it shows "Latest articles", or on
    the page that has "Show the article list" ticked (its text goes above). */
+/* Which side article-list thumbnails sit on: "left", "right", or "" for none. */
+function list_thumb_side(): string
+{
+    $v = setting('list_thumbs', 'none');
+    return in_array($v, ['left', 'right'], true) ? $v : '';
+}
+
 function view_article_list(?array $page = null, bool $asHome = false): never
 {
     $routeBase = $page && !$asHome ? $page['slug'] : '';
@@ -1964,15 +2008,31 @@ function view_article_list(?array $page = null, bool $asHome = false): never
 
     // One H1 for the list itself; each article in it is an H2.
     $out = [$listH1 . $intro];
+    $thumbSide = list_thumb_side();
     foreach ($posts as $p) {
         $link = e(url($p['slug']));
         // A summary (Markdown, so it may hold a picture) if there is one,
         // otherwise the automatic plain-text excerpt as before.
         $summary = trim((string)($p['summary'] ?? ''));
-        $out[] = '<article' . ((int)($p['pinned'] ?? 0) ? ' class="pinned"' : '') . '>'
+        $summaryHtml = $summary !== '' ? markdown($summary) : '';
+        // A thumbnail beside the summary, unless the summary has its own picture.
+        $thumb = '';
+        if ($thumbSide !== '' && !str_contains($summaryHtml, '<img')) {
+            $src = article_thumb($p);
+            if ($src !== '') {
+                // The title already links to the article, so the picture is
+                // decorative: no alt text, and kept out of the tab order.
+                $thumb = '<a class="post-thumb" href="' . $link . '" tabindex="-1" aria-hidden="true">'
+                       . '<img src="' . e($src) . '" alt="" loading="lazy" decoding="async"></a>';
+            }
+        }
+        $classes = array_filter([(int)($p['pinned'] ?? 0) ? 'pinned' : '',
+                                 $thumb !== '' ? 'has-thumb thumb-' . $thumbSide : '']);
+        $out[] = '<article' . ($classes ? ' class="' . implode(' ', $classes) . '"' : '') . '>'
                . '<h2 class="post-title"><a href="' . $link . '">' . e($p['title']) . '</a></h2>'
                . post_meta_html($p)
-               . '<div class="post-body">' . ($summary !== '' ? markdown($summary) : '<p>' . e(excerpt($p['body'])) . '</p>') . '</div>'
+               . $thumb
+               . '<div class="post-body">' . ($summaryHtml !== '' ? $summaryHtml : '<p>' . e(excerpt($p['body'])) . '</p>') . '</div>'
                . '<a class="more" href="' . $link . '">Read on &rarr;</a>'
                . '</article>';
     }
@@ -2229,6 +2289,7 @@ function view_setup(): never
             set_setting('site_title', $site);
             set_setting('tagline', trim((string)($_POST['tagline'] ?? '')));
             set_setting('posts_per_page', '5');
+            set_setting('list_thumbs', 'right');
             set_setting('pretty_urls', '0');
             $st = db()->prepare('INSERT INTO posts (type, slug, title, body, published, created, updated)
                                  VALUES ("article", "hello-world", "Hello, world", ?, 1, ?, ?)');
@@ -3474,6 +3535,8 @@ function view_admin_settings(): never
             set_setting('author_name', trim((string)($_POST['author_name'] ?? '')));
             set_setting('tagline', trim((string)($_POST['tagline'] ?? '')));
             set_setting('posts_per_page', (string)max(1, (int)($_POST['posts_per_page'] ?? 5)));
+            $lt = (string)($_POST['list_thumbs'] ?? 'none');
+            set_setting('list_thumbs', in_array($lt, ['left', 'right', 'none'], true) ? $lt : 'none');
             $tz = (string)($_POST['timezone'] ?? '');
             if (in_array($tz, timezone_identifiers_list(), true)) {
                 set_setting('timezone', $tz);
@@ -3541,6 +3604,10 @@ function view_admin_settings(): never
           <label>Timezone <span class="hint">(for scheduled publishing)</span>
             <select name="timezone">' . $tzOpts . '</select></label>
         </div>
+        <label>Pictures in article lists <span class="hint">(each article\'s Share image, or the first picture in its text)</span>
+          <select name="list_thumbs">' . implode('', array_map(
+              fn($v, $l) => '<option value="' . $v . '"' . (setting('list_thumbs', 'none') === $v ? ' selected' : '') . '>' . $l . '</option>',
+              ['right', 'left', 'none'], ['On the right', 'On the left', 'None'])) . '</select></label>
         ' . business_details_fields() . '
         <label class="check"><input type="checkbox" name="comments" value="1" '
           . (setting('comments', '1') === '1' ? 'checked' : '') . '>
@@ -3606,6 +3673,7 @@ if (needs_setup()) {
 
 publish_due();
 articles_page_migrate();
+list_thumbs_migrate();
 
 // Fill in the Site address the first time the owner uses the admin after
 // upgrading (not on a visitor's request, which might arrive on www. or http).
